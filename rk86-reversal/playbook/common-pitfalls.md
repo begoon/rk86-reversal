@@ -35,15 +35,17 @@ real instruction boundary.
    `ds` declarations.
 4. Re-run `just ci`. The byte count must match.
 
-## End-address off-by-2 in tape headers
+## End-address off-by-N in tape headers
 
 Some original tape encoders wrote the `end_addr` field in the tape
-header as `last_byte - 2` while still writing the full payload —
-leaving 2 zero bytes between the payload and the trailer.
+header as `last_byte - N` while still writing the full payload —
+leaving N zero (or near-zero) bytes between the payload and the
+trailer. **N=2 is the most common case but N=1 occurs in the wild
+too**, and the trick to fixing it is the same.
 
 ### Symptoms
 
-After a successful baseline disassembly, `just ci` shows a 2-byte
+After a successful baseline disassembly, `just ci` shows a small
 diff at the end of the file:
 
 ```text
@@ -53,31 +55,138 @@ diff at the end of the file:
 ```
 
 The original (`<`) has 8 zero bytes before the trailer; your
-reproduction (`>`) has 10. Plus a 1-byte diff at file offset 4 (the
-`end_addr` low byte differs by 2).
+reproduction (`>`) has 10 (or 9 for N=1). Plus a 1-byte diff at file
+offset 4 (the `end_addr` low byte).
+
+### Find N
+
+`tobin.py` prints it. If the actual payload exceeds the declared
+payload, its output includes:
+
+```text
+off-by-2 encoder quirk detected: actual payload is 2 byte(s) longer
+than declared.
+  set PAD := "2" in your Justfile and trim the asm so its last byte
+  sits at end_addr.
+```
+
+Use that N. (Manual derivation if you ever need it: `N = file_size
+− header_size − 3 (trailer) − (end_addr − start_addr + 1)`, where
+`header_size` is **4** for `.rk` / `.rkr` and **5** for `.pki` /
+`.gam`.)
 
 ### How to fix
 
-Trim your asm so it ends 2 bytes earlier than the linear disasm
-suggested (drop the last two `nop`s, or use `org` arithmetic so the
+Trim your asm so it ends N bytes earlier than the linear disasm
+suggested (drop the last N `nop`s, or use `org` arithmetic so the
 last `db`/`dw` ends at `end_addr` from the original header).
 
-Then enable `--trailer-padding` in the asm8080 invocation:
+Then pass the explicit count to `--trailer-padding`:
 
 ```text
-bunx asm8080 --split -l --trailer-padding --format gam <NAME>.asm
+bunx asm8080 --split -l --trailer-padding 2 --format gam <NAME>.asm
+bunx asm8080 --split -l --trailer-padding 1 --format rk  <NAME>.asm
 ```
 
-This makes `asm8080` write 2 zero bytes between the payload and the
-trailer, reproducing the original encoder's quirk.
+`--trailer-padding` defaults to **2** when given no number, so an
+off-by-1 tape with the bare flag will *still* round-trip wrong (one
+byte off in the trailer area). Always set the count explicitly once
+you know it.
 
-The Justfile template already has this enabled.
+The `Justfile` template defaults to `--trailer-padding 2`; edit it
+to match if your tape is off-by-1 (or off-by-N for any other N).
 
 ### Why bother
 
 Round-trip verification is the safety net — if you skip it because
-of a "harmless" 2-byte mismatch, you can't tell when a real edit
+of a "harmless" few-byte mismatch, you can't tell when a real edit
 breaks something. Always reproduce the original exactly.
+
+## Disasm-artifact labels inside data regions
+
+When a data region (level data, sprite block, string table) gets
+fed to the linear disassembler, every 16-bit immediate that happens
+to land on an instruction boundary will produce a `loc_XXXX:` label
+plus references to it — even though neither the address nor the
+references are real code. They look indistinguishable from real
+labels in the output.
+
+If you hand the wrong data block to `db` and accidentally include
+one of these synthetic labels' address, the round-trip will silently
+fail.
+
+### Test: is this label real?
+
+> A `loc_XXXX:` is real iff at least one reference to it lives in a
+> region you've already classified as code.
+
+Concretely, after Pass 1 starts and you have *some* code regions
+confirmed:
+
+```bash
+# is loc_0E8C real?  (where 607 is the first known-data line)
+awk 'NR < 607 && /loc_0E8C/' <NAME>.asm
+# empty output → loc_0E8C is a disasm artifact; the address is data,
+# not code. Any "definition" of it inside a data region can be
+# safely absorbed into a db block.
+```
+
+Apply this to every label that looks suspicious before you start
+moving bytes around. Once you re-emit the data region as `db`, the
+artifact labels disappear entirely (no more references to them
+anywhere) — that's the confirmation that you got the boundaries
+right.
+
+## Instruction ate the next routine's entry
+
+A specific subcase of linear-disasm desync that's confusing because
+the visible disasm looks *clean*, instruction-by-instruction: a
+multi-byte instruction whose immediate's high byte is the **first
+byte of the next real routine**.
+
+### Symptom
+
+A `call NNNNh` or `jmp NNNNh` to an address that has no
+corresponding `loc_NNNNh:` label in the file, even though every
+other call/jump in the file does. The decoder ate the entry byte as
+part of the previous instruction's operand.
+
+### Example (KLAD)
+
+```asm
+        ...
+        nop                             ; 0x08BB
+        lxi  b, 0F535h                  ; 0x08BC..0x08BE   ← eats 0x08BE
+        push d                          ; 0x08BF
+        ...
+        ; meanwhile, callers do:
+        call 08BEh                      ; jumps mid-instruction!
+```
+
+The bytes are `01 35 F5 D5`. The **real** code at `0x08BE` is `F5
+D5 ...` = `push psw ; push d ; ...`. The disasm grabbed `01 35 F5`
+as `lxi b, 0F535h`, so the `F5` opcode that should have started a
+routine vanished into an immediate.
+
+### Fix
+
+Split the offending instruction into raw `db` bytes up to (but not
+including) the call target, then add the missing label:
+
+```asm
+        ...
+        db   01h, 35h                   ; was: lxi b, 0F535h
+                                        ; (the F5 below is push psw,
+                                        ; not part of an immediate)
+loc_08BE:
+        push psw
+        push d
+        ...
+```
+
+`just ci` should still be green after this: the bytes are
+unchanged, you've only moved a label and broken one instruction
+into its component bytes. If the byte count drifts, recount.
 
 ## Address vs file offset confusion
 

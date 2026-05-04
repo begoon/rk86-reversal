@@ -9,18 +9,24 @@
 #      Empty diff = green. Run after every edit.
 #
 # Customise NAME and EXT for your tape file. ORG is the load
-# address printed by tobin.py during `just initial`.
+# address printed by tobin.py during `just initial`. PAD is the
+# off-by-N count for this tape (see playbook/common-pitfalls.md
+# "End-address off-by-N in tape headers"). Compute it from
+# tobin.py's output: `wrote N bytes` minus `declared payload M
+# bytes`. N=2 is the most common; N=1 also occurs; N=0 (no
+# padding) for clean tapes.
 
 NAME := "PROG"
 EXT  := "GAM"           # one of: rk, rkr, pki, gam
 ORG  := "0x3000"        # update to match the file header
+PAD  := "2"             # off-by-N padding (default 2; set 1 / 0 if needed)
 
 ext  := lowercase(EXT)
 
 ci: build test
 
 build:
-    bunx asm8080 --split -l --trailer-padding --format {{ ext }} {{ NAME }}.asm
+    bunx asm8080 --split -l --trailer-padding {{ PAD }} --format {{ ext }} {{ NAME }}.asm
 
 test:
     xxd tape/{{ NAME }}.{{ EXT }} >tape/{{ NAME }}.{{ EXT }}.hex

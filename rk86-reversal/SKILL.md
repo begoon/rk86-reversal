@@ -71,6 +71,7 @@ mkdir -p <project>/tape
 cp <tape-file> <project>/tape/
 cp <SKILL_DIR>/templates/disasm.py        <project>/
 cp <SKILL_DIR>/templates/tobin.py         <project>/
+cp <SKILL_DIR>/templates/extract.py       <project>/   # optional
 cp <SKILL_DIR>/templates/Justfile         <project>/
 cp <SKILL_DIR>/templates/asm-skeleton.asm <project>/
 cp <SKILL_DIR>/templates/project-README.md <project>/README.md
@@ -109,11 +110,13 @@ After scaffolding, the project looks like:
   tape/<NAME>.<EXT>      ← original tape file (do not modify)
   disasm.py              ← from templates/
   tobin.py               ← from templates/
-  Justfile               ← from templates/, edit NAME / EXT / ORG
+  extract.py             ← from templates/, optional asset extractor
+  Justfile               ← from templates/, edit NAME / EXT / ORG / PAD
   asm-skeleton.asm       ← reference for the equates pre-amble
   README.md              ← from templates/, status checklist
   <NAME>.bin             ← created by `just initial`
   <NAME>.asm             ← created by `just disasm`, edited by hand
+  extracted/             ← optional, populated by `python3 extract.py`
 ```
 
 ## Reference material (read on demand)
@@ -161,6 +164,12 @@ After scaffolding, the project looks like:
 - [templates/Justfile](templates/Justfile) — the build/test
   pipeline (`just ci` runs assemble + xxd-diff). Customise the
   `NAME` and `EXT` variables for your tape.
+- [templates/extract.py](templates/extract.py) — companion asset
+  extractor for after the disassembly round-trips. Provides
+  `decode_rk86`, `extract_zstring`, `render_screen` (replays a
+  string with ESC-Y positioning into a 25×64 grid), and a
+  record-stream level dumper. Edit the addresses near the bottom
+  for your project.
 
 ## Required tools
 
@@ -178,6 +187,11 @@ After scaffolding, the project looks like:
 - [examples/pvo-walkthrough.md](examples/pvo-walkthrough.md) — a
   worked example: how `tape/PVO.GAM` (the 1987 air-defence game)
   was taken from raw bytes to a fully labelled source.
+- [examples/klad-walkthrough.md](examples/klad-walkthrough.md) — a
+  companion example focused on Pass 2–3: identifying procedure
+  entry points, naming variables in-place, and decoding a
+  type-LUT-driven level format. Skim if you're past the
+  round-trip and need to sharpen the labelling pass.
 - [examples/hello.gam](examples/hello.gam) — a 13-byte "hi" program
   in canonical `.gam` envelope (load address `3000h`). Useful as a
   smoke-test target for the pipeline:

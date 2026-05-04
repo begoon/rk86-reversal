@@ -188,8 +188,33 @@ is in [references/monitor-rom.md](../references/monitor-rom.md).
 
 ### Renaming `loc_XXXX`
 
-For every `loc_XXXX` label whose role you can identify, rename it
-to a semantic name and **preserve the original address in a
+**Don't try to rename every label.** A linear disasm produces two
+kinds of `loc_XXXX:`:
+
+1. **Procedure entry points** — addresses that callers `call` into.
+   These deserve semantic names like `plot_quad`, `process_player`,
+   `actor_step_ai`.
+2. **Basic-block labels** — addresses that are only `jz`/`jnz`/`jc`
+   targets *inside* a procedure. These are "label 17b inside
+   `process_player`", not separately-meaningful work units. Leave
+   them as `loc_XXXX:`.
+
+Find the procedure entry points first:
+
+```bash
+# every loc_XXXX that's the target of a real `call`, ranked by callers
+grep -oE 'call (loc_[0-9A-F]{4})' <NAME>.asm |
+    awk '{print $2}' |
+    sort | uniq -c | sort -rn
+```
+
+Rename each of those. A typical mid-size game has 15–25 entry
+points and 80–150 internal labels; the ratio is roughly 1:5. After
+the rename pass the source reads as pseudocode at the
+`call`-statement level even though most of the line-level labels
+are still `loc_XXXX:`.
+
+For each renamed label, **preserve the original address in a
 trailing comment**:
 
 ```asm
@@ -230,6 +255,46 @@ already shows the *what*. Useful annotation patterns:
   `db 'pozdrawlq` s pobedoj`, 0  ; "ПОЗДРАВЛЯЮ С ПОБЕДОЙ"`.
 
 Skip the obvious. `mov a, b ; comment: copy B into A` is noise.
+
+### Naming variables: in-place labels vs equates
+
+Two viable styles for naming the working variables you've identified:
+
+**Equates at the top.** All vars listed in one place near the
+header. Easy to scan; doesn't disturb existing data blocks. Useful
+mid-session when you're still figuring out what each address does
+and want to rename quickly.
+
+```asm
+player_x        equ  0AD4h
+player_y        equ  0AD5h
+score           equ  0AD9h
+```
+
+**Labels at the actual bytes.** The variable's address is wherever
+it physically lives in the file, with its initial tape value
+right next to it. Reading top-to-bottom shows both layout *and*
+ROM-shipped values without an indirection.
+
+```asm
+player_x:                               ; live player position
+        db   15h                        ; init 15h
+player_y:
+        db   08h                        ; init 08h
+score:                                  ; treasures collected this run
+        db   00h
+```
+
+In-place labels are stricter (you have to split existing data
+blocks at the right addresses) but read better in the final
+disassembly. **Switch to in-place labels in late Pass 2** once
+you're confident about which addresses really are independent
+variables and not just bytes inside a larger structure.
+
+`name+offset` syntax is great for accessing the second byte of a
+word var or the second field of a struct: `lda level_ptr+1`,
+`lhld actor0+2`. Use it instead of bare numeric addresses for
+those — the relationship to the named base stays visible.
 
 ### Success criterion for pass 2
 

@@ -274,6 +274,117 @@ these):
 Recognising signature: `lxi d, 0008h | 0010h | 0014h ; dad d` after
 loading the scan pointer.
 
+## Fixed-stride record stream with type LUT
+
+A widespread pattern for level data, sprite scripts, dialogue
+trees: a stream of fixed-stride records, each starting with a
+**type byte** that indexes a parallel byte LUT giving either a
+display glyph or a small command code.
+
+```asm
+        ; renderer/processor
+loop:   lhld stream_ptr
+        mov  a, m                       ; type
+        ora  a
+        rz                              ; type=0 ends the stream
+        call xlat_glyph                 ; A → tbl_glyph[A], stashed
+        sta  rec_type
+        inx  h ; mov a,m ; sta rec_p1
+        inx  h ; mov a,m ; sta rec_p2
+        inx  h ; mov a,m ; sta rec_p3
+        inx  h ; mov a,m ; sta rec_p4
+        inx  h
+        shld stream_ptr
+        ; ... use rec_type and the 4 params ...
+        jmp  loop
+
+xlat_glyph:                             ; A = type → byte at tbl_glyph[A]
+        ...
+        lxi  h, tbl_glyph
+        dad  d                          ; D=0, E=A
+        mov  a, m
+        sta  glyph_byte
+        ret
+
+tbl_glyph:                              ; type → display glyph
+        db   20h, 68h, 23h, 5Dh, 5Bh, ...   ; 30 entries typical
+```
+
+KLAD's level format is the canonical example: 5-byte records
+(type, r1, r2, c1, c2) representing filled rectangles, with type
+0 ending the stream and a 13-byte trailer carrying spawn/state
+metadata after the terminator.
+
+### Recognising signature
+
+Three signals together:
+- a small byte LUT (8–32 entries) somewhere in low memory,
+- code that does `lxi h, lut ; mov e, A ; mvi d, 0 ; dad d ; mov
+  a, m` (table lookup by A),
+- a stream-walk routine elsewhere with `lhld ptr ; mov a, m ; ora
+  a ; rz`.
+
+Once spotted, dump the LUT first — the type names usually fall
+out by inspection (the bytes in the LUT are display glyphs whose
+gameplay role you can read from the welcome string or guess from
+context). With the type names in hand, the rest of the stream
+parses by hand in minutes.
+
+### Trailer trick
+
+Some encoders piggy-back per-level metadata onto the terminator
+record: the 4 parameter slots after the type=0 byte hold the first
+4 bytes of metadata, and additional metadata fills the gap before
+the next data block. The renderer ignores it (it stops at the type
+byte); a separate `load_metadata` pass reads the bytes after the
+terminator. Watch for `lhld stream_ptr ; inx h ; lxi d, dst ; mvi
+b, count ; <copy loop>` *after* the renderer returns.
+
+## Init-copy / live-copy variable pairs
+
+Game state often appears twice in memory:
+
+- **Init copies** — read once at level start, never modified.
+  Live in the level's static data: `player_x_init`, `actor0_init`,
+  `level_timer_init`.
+- **Live copies** — initialised from the init copies, mutated
+  every frame. Live in the BSS/scratch area: `player_x`,
+  `actor0`, `level_timer`.
+
+The level-load routine bridges them with a small block of
+`lda init / sta live` (for bytes) or `lhld init / shld live`
+(for words):
+
+```asm
+load_level_state:
+        lda  player_x_init
+        sta  player_x
+        lda  player_y_init
+        sta  player_y
+        lhld actor0_init
+        shld actor0
+        lhld actor1_init
+        shld actor1
+        ...
+```
+
+When you see this pattern, you've found *one* of each pair —
+look for the matching variable. The init copy is the one that's
+never `sta`'d after the load routine; the live copy is the one
+that's `sta`'d all over the gameplay code but only `lda`'d once
+during init.
+
+### Recognising signature
+
+A short routine with `lda X / sta Y` (or `lhld X / shld Y`) pairs
+where:
+- X never appears as a `sta`/`shld` destination anywhere else,
+- Y appears as a `sta`/`shld` destination in many places, almost
+  always far from this routine.
+
+Naming the pair as `<thing>_init` / `<thing>` makes the
+relationship explicit and the gameplay code easier to read.
+
 ## Russian-as-Latin strings
 
 Cyrillic at codes 60h..7Fh (KOI-7 N2). Programmers wrote Russian by

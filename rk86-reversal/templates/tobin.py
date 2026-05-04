@@ -56,10 +56,24 @@ def main() -> None:
     raw, start, end = strip_envelope(path)
     outpath = path.with_suffix(".bin")
     outpath.write_bytes(raw)
+    declared = end - start + 1
+    pad = len(raw) - declared
     print(f"wrote {len(raw)} bytes to {outpath}")
     print(f"header: start={start:04X}h end={end:04X}h "
-          f"(declared payload {end - start + 1} bytes)")
+          f"(declared payload {declared} bytes)")
     print(f"org {start:04X}h")
+    if pad > 0:
+        print(
+            f"off-by-{pad} encoder quirk detected: actual payload is {pad} "
+            f"byte(s) longer than declared.\n"
+            f"  set PAD := \"{pad}\" in your Justfile and trim the asm so "
+            f"its last byte sits at end_addr."
+        )
+    elif pad < 0:
+        print(
+            f"warning: actual payload ({len(raw)} bytes) is SHORTER than "
+            f"declared ({declared}) — tape may be truncated."
+        )
 
 
 if __name__ == "__main__":
